@@ -603,6 +603,47 @@ func (r *Runtime) Run(req RunRequest) (*RunResult, error) {
 					outDesc = append(outDesc, fmt.Sprintf("已渲染 SVG 产物 %s（见附图）", tool.ID))
 				}
 				ops = append(ops, fmt.Sprintf("svgrender %s", tool.ID))
+			case ToolCrop:
+				// 裁剪图片 → 登记为产物（零步消耗），可当 img 图层 src 嵌进海报。
+				var srcPath string
+				if strings.EqualFold(strings.TrimSpace(tool.Src), "canvas") {
+					tmp := filepath.Join(ws, fmt.Sprintf("crop_src_%d_%d.png", step, time.Now().UnixNano()))
+					pth, e := renderCurrent(tmp)
+					if e != nil {
+						return r.fail(log, res, fmt.Errorf("第 %d 步 crop(canvas): %w", step, e))
+					}
+					srcPath = pth
+				} else {
+					pth, e := resolve(tool.Src)
+					if e != nil {
+						return r.fail(log, res, fmt.Errorf("第 %d 步 crop(%s): %w", step, tool.Src, e))
+					}
+					srcPath = pth
+				}
+				cropSpec := skills.CropSpec{
+					X: tool.CropX, Y: tool.CropY, W: tool.W, H: tool.H,
+					AR: tool.AR, Gravity: tool.Gravity,
+					Pos: tool.CropPos, OX: tool.CropOX, OY: tool.CropOY, Inset: tool.CropInset,
+					PX: tool.CropPX, PY: tool.CropPY, PW: tool.CropPW, PH: tool.CropPH,
+					HasPX: tool.HasCropPX, HasPY: tool.HasCropPY,
+					HasPW: tool.HasCropPW, HasPH: tool.HasCropPH,
+				}
+				cropOut := filepath.Join(tmpDir, fmt.Sprintf("crop_%d_%d.png", step, time.Now().UnixNano()))
+				_, e := skills.CropImage(srcPath, cropOut, cropSpec)
+				if e != nil {
+					return r.fail(log, res, fmt.Errorf("第 %d 步 crop「%s」: %w", step, tool.ID, e))
+				}
+				if e := st.addAsset(tool.ID, &assetEntry{
+					Path: cropOut, Kind: "crop", Desc: fmt.Sprintf("裁剪自 %s", truncateStr(tool.Src, 28)),
+				}); e != nil {
+					return r.fail(log, res, fmt.Errorf("第 %d 步 crop: %w", step, e))
+				}
+				uri, e := encodeImageDataURI(cropOut, 1024)
+				if e == nil {
+					outImages = append(outImages, uri)
+					outDesc = append(outDesc, fmt.Sprintf("已裁剪产物 %s（见附图）", tool.ID))
+				}
+				ops = append(ops, fmt.Sprintf("crop %s←%s", tool.ID, truncateStr(tool.Src, 16)))
 			case ToolView:
 				// 链底工具：查看 canvas 或指定产物（可多张），产出结果图回灌下一轮。
 				for i, s := range tool.Srcs {

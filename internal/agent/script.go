@@ -50,6 +50,7 @@ type Turn struct {
 //	ocr    PaddleOCR 识别图片文字(只读) src,lang ← 文本回灌下一轮
 //	htmlrender HTML 渲染成图片(有产物) id,html,w,h ← Chrome 无头截图
 //	svgrender SVG 渲染成图片(有产物)  id,svg,w,h ← Chrome 无头光栅化(矢量精确)
+//	crop   裁剪图片(有产物)        id,src,x,y,w,h 或 pos/px/py/pw/ph/ar,gravity ← 四种定位
 //	add    追加一个图层           layer
 //	set    替换第 i 个图层        i,layer
 //	del    删除第 i 个图层        i
@@ -99,6 +100,26 @@ type Tool struct {
 	// svgrender —— SVG 是要渲染的 SVG 字符串；W/H 为输出画布尺寸。
 	SVG string `json:"svg"`
 
+	// crop —— 裁剪源图。Src 为图片引用；X/Y/W/H 绝对像素，或 AR 宽高比 + Gravity，
+	//   或 Pos/OX/OY/Inset 九宫格锚点，或 PX/PY/PW/PH 百分比。复用 Tool 的 W/H 字段。
+	CropX     int     `json:"x"`
+	CropY     int     `json:"y"`
+	AR        string  `json:"ar"`
+	Gravity   string  `json:"gravity"`
+	CropPos   string  `json:"pos"`
+	CropOX    int     `json:"ox"`
+	CropOY    int     `json:"oy"`
+	CropInset int     `json:"inset"`
+	CropPX    float64 `json:"px"`
+	CropPY    float64 `json:"py"`
+	CropPW    float64 `json:"pw"`
+	CropPH    float64 `json:"ph"`
+	HasCropPX bool    `json:"-"` // 逐字段存在标记（px:0 也必须生效）
+	HasCropPY bool    `json:"-"`
+	HasCropPW bool    `json:"-"`
+	HasCropPH bool    `json:"-"`
+	HasCropP  bool    `json:"-"` // 是否提供了任一百分比定位字段（校验用）
+
 	// add / set / del —— Layers 由解析层在 layer 写成数组时展开（一轮可一次加多个图层）。
 	Layer  *LayerSpec  `json:"layer"`
 	Layers []LayerSpec `json:"-"`
@@ -125,6 +146,7 @@ const (
 	ToolOCR        = "ocr"
 	ToolHTMLRender = "htmlrender"
 	ToolSVGRender  = "svgrender"
+	ToolCrop       = "crop"
 	ToolAdd        = "add"
 	ToolSet        = "set"
 	ToolDel        = "del"
@@ -226,7 +248,7 @@ func isBottomTool(t string) bool { return t == ToolView || t == ToolFinish }
 // 定稿规则：只有 GenImage 图像生成 与 图像查看(view) 会输出结果图，
 // 其余编辑类工具（含 copy/undo/layers）只回「是否成功编辑」的状态文本。
 func hasImageOutput(t string) bool {
-	return t == ToolGen || t == ToolStock || t == ToolView || t == ToolHTMLRender || t == ToolSVGRender
+	return t == ToolGen || t == ToolStock || t == ToolView || t == ToolHTMLRender || t == ToolSVGRender || t == ToolCrop
 }
 
 // copyDest 取 copy 的新产物 id：优先 as，其次沿用 gen 习惯的 id。
@@ -241,7 +263,7 @@ func copyDest(t Tool) string {
 // view/finish 只读或收尾，layers/undo 不改状态，均不算编辑。
 func isEditingTool(t string) bool {
 	switch t {
-	case ToolCanvas, ToolGen, ToolStock, ToolAdd, ToolSet, ToolDel, ToolClear, ToolCopy, ToolQrcode, ToolHTMLRender, ToolSVGRender:
+	case ToolCanvas, ToolGen, ToolStock, ToolAdd, ToolSet, ToolDel, ToolClear, ToolCopy, ToolQrcode, ToolHTMLRender, ToolSVGRender, ToolCrop:
 		return true
 	}
 	return false
@@ -362,6 +384,22 @@ func validateTurn(t *Turn, nInputs int) error {
 			if (tool.W != 0 && (tool.W < 200 || tool.W > 4096)) || (tool.H != 0 && (tool.H < 200 || tool.H > 4096)) {
 				return fmt.Errorf("tools[%d] svgrender 宽高非法（200~4096，0 取默认）：%dx%d", i, tool.W, tool.H)
 			}
+		case ToolCrop:
+			if strings.TrimSpace(tool.ID) == "" {
+				return fmt.Errorf("tools[%d] crop 缺少 id", i)
+			}
+			if strings.TrimSpace(tool.Src) == "" {
+				return fmt.Errorf("tools[%d] crop 缺少 src（源产物 id / canvas / ref:N / 图片网址）", i)
+			}
+			// 至少要给出一种取景意图：宽高比 / 百分比 / 锚点 / 绝对宽高。
+			hasIntent := strings.TrimSpace(tool.AR) != "" || strings.TrimSpace(tool.CropPos) != "" ||
+				tool.HasCropP || tool.W > 0 || tool.H > 0
+			if !hasIntent {
+				return fmt.Errorf("tools[%d] crop 缺少取景参数（需 ar / pos / px,py,pw,ph / x,y,w,h 之一）", i)
+			}
+			if tool.W > 4096 || tool.H > 4096 {
+				return fmt.Errorf("tools[%d] crop 裁剪尺寸过大（上限 4096）", i)
+			}
 		case ToolAdd, ToolSet:
 			if tool.Layer == nil {
 				return fmt.Errorf("tools[%d] %s 缺少 layer", i, k)
@@ -453,6 +491,8 @@ func normTool(t string) string {
 		return ToolHTMLRender
 	case ToolSVGRender, "svg", "svg2img", "svg_to_image", "矢量渲染", "渲染svg", "svg截图":
 		return ToolSVGRender
+	case ToolCrop, "裁剪", "裁切", "剪切", "cropimage", "crop_img", "cut_image", "剪裁":
+		return ToolCrop
 	case ToolAdd, "addlayer":
 		return ToolAdd
 	case ToolSet, "setlayer":
@@ -732,6 +772,8 @@ func (s *renderState) assetTable() string {
 			kind = "HTML渲染图"
 		case "svg":
 			kind = "SVG渲染图"
+		case "crop":
+			kind = "裁剪图"
 		case "edit":
 			kind = "中间产物"
 		}
@@ -819,6 +861,7 @@ type LayerSpec struct {
 	Color   string  `json:"color"`
 	Bold    bool    `json:"bold"`
 	Italic  bool    `json:"italic"`
+	Font    string  `json:"font"` // 字体族：sans/serif/mono/sansen/serifen
 	Anchor  string  `json:"anchor"`
 	Glow    string  `json:"glow"`
 	GlowSz  int     `json:"glow_sz"`
@@ -918,6 +961,7 @@ func (l LayerSpec) toItem(resolve func(string) (string, error), cw, ch int) (ski
 			it.Weight = "bold"
 		}
 		it.Italic = l.Italic
+		it.Font = l.Font
 		it.Anchor = l.Anchor
 		it.Glow = l.Glow
 		it.GlowSize = l.GlowSz

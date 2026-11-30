@@ -48,6 +48,7 @@ type SpecItem struct {
 	Size        int     `json:"size"`
 	Color       string  `json:"color"`
 	Weight      string  `json:"weight"`
+	Font        string  `json:"font"` // 字体族：sans/serif/mono/sansen/serifen
 	Anchor      string  `json:"anchor"`
 	Spacing     int     `json:"spacing"`
 	LineHeight  float64 `json:"line_height"`
@@ -183,7 +184,7 @@ func RenderSpec(spec *Spec) (*image.RGBA, error) {
 			c.DrawText(TextOptions{
 				Text: it.Text, X: it.X, Y: it.Y, Size: it.Size,
 				Color:  tc,
-				Weight: it.Weight, Mono: it.Mono, Anchor: it.Anchor,
+				Weight: it.Weight, Mono: it.Mono, Font: it.Font, Anchor: it.Anchor,
 				Spacing: it.Spacing, LineHeight: it.LineHeight,
 				Italic: it.Italic, MaxWidth: maxW,
 				GlowColor: ParseHex(it.Glow), GlowSize: it.GlowSize,

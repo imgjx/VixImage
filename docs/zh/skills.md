@@ -12,6 +12,7 @@ Agent 每轮 `{think, tools[]}` 中的 `tools` 由以下技能组成。工具项
 | `ocr` | **PaddleOCR 识别图片文字**（只读） | `src`,`lang` |
 | `htmlrender` | **HTML 渲染成图片**→产物（零步） | `id`,`html`,`w`,`h` |
 | `svgrender` | **SVG 渲染成图片**→产物（零步） | `id`,`svg`,`w`,`h` |
+| `crop` | **裁剪图片**→产物（零步，四种取景） | `id`,`src`,`ar`/`pos`/`px,py,pw,ph`/`x,y,w,h`,`gravity` |
 | `add` / `set` | 追加/替换图层（支持**坐标定点**） | `layer` 或 `layer:[...]`,`i` |
 | `del` / `clear` | 删除第 i 层/清空图层 | `i` |
 | `layers` | 查看图层清单 | — |
@@ -73,6 +74,25 @@ Agent 每轮 `{think, tools[]}` 中的 `tools` 由以下技能组成。工具项
 - 零步消耗；渲染结果回灌缩略图供模型自检。
 - 依赖 Chrome/Chromium（与 `htmlrender` 共用「系统配置 → Chrome 路径」），未安装会明确报错。
 
+## 图片裁剪（`crop`）
+
+`crop` 从一张图片中裁出指定区域，生成新产物（零步），用于抠出参考图局部、改成竖图/方图、去掉多余边缘。支持四种取景方式，可按需选用：
+
+```
+{"t":"crop","id":"square","src":"ref:0","ar":"1:1","gravity":"mc"}
+```
+
+| 方式 | 字段 | 说明 |
+| --- | --- | --- |
+| 宽高比 | `ar` + `gravity` | `ar` 如 `1:1`/`16:9`/`9:16`，取最大内接矩形；`gravity` 定锚点（center/tl/tc/tr/ml/mc/mr/bl/bc/br，默认 center） |
+| 九宫格锚点 | `pos` + `w`,`h` + `ox`,`oy`,`inset` | 把裁剪框钉到源图对应锚点，`ox/oy` 再像素微调 |
+| 百分比 | `px`,`py`,`pw`,`ph` | 相对源图宽高的 0~100（或 0~1），如 `px:10,py:20,pw:80,ph:60` |
+| 绝对像素 | `x`,`y`,`w`,`h` | 左上原点的像素矩形，`w`/`h` 省略时取到边缘的剩余尺寸 |
+
+- `src` 可为产物 id、`canvas`、`ref:N`（第 N 张输入图）或图片网址。
+- 裁剪框超出源图会被夹紧到边界；输出为无损 PNG 产物，可当 `img` 图层 `src` 嵌入海报。
+- 零步消耗；裁剪结果回灌缩略图供模型自检取景。
+
 ## 坐标定点（Precision Positioning）
 
 图层定位从「心算绝对像素」升级为**语义锚点 + 百分比 + 安全边距**，显著提升落点准确度、杜绝偏移出界。两种方式任选，可叠加；都不填则沿用原 `x/y/w/h` 绝对像素（完全向后兼容）。
@@ -99,14 +119,26 @@ Agent 每轮 `{think, tools[]}` 中的 `tools` 由以下技能组成。工具项
 | 图层 `k` | 能力 |
 | --- | --- |
 | `img` | `fit` cover/contain、圆角 `radius`、圆形 `circle`、投影 `shadow`、描边 `border`、压暗 `ov`、抠图 `cut`、虚化 `blur`、旋转 `rot`、透视 `persp`(0~0.9)/`shear`(-0.5~0.5)、透明度 `opacity` |
-| `text` | 多行、`anchor`、字间距 `spacing`、斜体 `italic`、辉光 `glow`、描边 `stroke`；`s` 用 `\n` 换行，超长自动折行 |
+| `text` | 多行、`anchor`、字间距 `spacing`、斜体 `italic`、辉光 `glow`、描边 `stroke`、**字体 `font`**；`s` 用 `\n` 换行，超长自动折行 |
 | `rect` / `circle` | 半透明色块 / 圆形色块、圆角、填充 |
 | `line` / `scrim` | 装饰线 / 渐变蒙版（`dir` 指定最暗一侧） |
 | `canvas` | 任意宽高（竖屏/横版/方形）、渐变或纯色背景 |
 
-`src` 可引用：`gen`/`stock`/`htmlrender`/`svgrender` 的产物 id、`ref:N`（第 N 张输入图）、`copy` 的 `as`、图片 URL / data URI。对 `ref:N` 叠加 `cut`/`blur`/`rot`/`persp`/`shear`/`circle` 即可「先编辑参考图、再透视贴合嵌入」。
+`src` 可引用：`gen`/`stock`/`htmlrender`/`svgrender`/`crop` 的产物 id、`ref:N`（第 N 张输入图）、`copy` 的 `as`、图片 URL / data URI。对 `ref:N` 叠加 `cut`/`blur`/`rot`/`persp`/`shear`/`circle` 即可「先编辑参考图、再透视贴合嵌入」。
 
-字体自动探测：优先 `Noto Sans CJK`，兼容 `.otf` 与 `WenQuanYi`/`PingFang`；含中文时自动回退 CJK 字体避免方块字。
+### 多字体（text 的 `font` 字段）
+
+text 图层可通过 `font` 指定字体族（大小写/中英文别名不敏感）：
+
+| `font` | 字体 | 适用场景 |
+| --- | --- | --- |
+| `sans`（默认） | Noto Sans CJK（黑体） | 正文、醒目现代标题 |
+| `serif` / `song` | Noto Serif CJK（宋体/明朝体） | 典雅标题、文艺海报 |
+| `mono` | Noto Sans Mono CJK（等宽，含中文） | 编号、代码、数字排版 |
+| `sansen` | DejaVu Sans（西文无衬线） | 纯英文副标题 |
+| `serifen` | DejaVu Serif（西文衬线） | 纯英文典雅标题 |
+
+纯西文字体（`sansen`/`serifen`）遇到中文时自动回退到对应 CJK 字体（衬线→宋体、无衬线→黑体），杜绝方块乱码；未知字体名回退 `sans`。字体文件自动探测，缺失时按「对应族 → 任意可用 CJK 字体」回退。
 
 ## 上限
 

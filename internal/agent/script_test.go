@@ -943,3 +943,51 @@ func TestPrecisionPositionInLayer(t *testing.T) {
 		t.Fatalf("百分比定点换算错误: %+v", it1)
 	}
 }
+
+// TestCropTool：裁剪工具四种取景方式的解析、校验与分类。
+func TestCropTool(t *testing.T) {
+	cases := []string{
+		`{"tools":[{"t":"crop","id":"sq","src":"hero","ar":"1:1","gravity":"mc"}]}`,
+		`{"tools":[{"t":"crop","id":"sq","src":"hero","pos":"tc","w":400,"h":300}]}`,
+		`{"tools":[{"t":"crop","id":"sq","src":"ref:0","px":10,"py":20,"pw":80,"ph":60}]}`,
+		`{"tools":[{"t":"crop","id":"sq","src":"canvas","x":100,"y":200,"w":500,"h":500}]}`,
+	}
+	for i, raw := range cases {
+		var turn Turn
+		if err := json.Unmarshal([]byte(raw), &turn); err != nil {
+			t.Fatalf("case%d 解析 crop 失败: %v", i, err)
+		}
+		if len(turn.Tools) != 1 || normTool(turn.Tools[0].T) != ToolCrop {
+			t.Fatalf("case%d crop 工具解析错误: %+v", i, turn.Tools)
+		}
+		if err := validateTurn(&turn, 1); err != nil {
+			t.Fatalf("case%d 合法 crop 不应报错: %v", i, err)
+		}
+	}
+	// 逐字段百分比标记：px=0 也必须记为「已提供」。
+	var zero Turn
+	_ = json.Unmarshal([]byte(`{"tools":[{"t":"crop","id":"x","src":"a","px":0,"pw":50}]}`), &zero)
+	tl := zero.Tools[0]
+	if !tl.HasCropPX || !tl.HasCropPW || tl.HasCropPY {
+		t.Fatalf("px:0 逐字段标记错误: HasPX=%v HasPW=%v HasPY=%v", tl.HasCropPX, tl.HasCropPW, tl.HasCropPY)
+	}
+	// 分类：crop 应产生可回灌图像输出且算编辑工具。
+	if !hasImageOutput(ToolCrop) || !isEditingTool(ToolCrop) {
+		t.Fatal("crop 应产生图像输出且算编辑工具")
+	}
+	// 别名。
+	if normTool("裁剪") != ToolCrop || normTool("cropimage") != ToolCrop {
+		t.Fatal("crop 别名未生效")
+	}
+	// 非法：缺 src、缺取景意图。
+	var b1 Turn
+	_ = json.Unmarshal([]byte(`{"tools":[{"t":"crop","id":"x","ar":"1:1"}]}`), &b1)
+	if err := validateTurn(&b1, 0); err == nil {
+		t.Fatal("crop 缺 src 应报错")
+	}
+	var b2 Turn
+	_ = json.Unmarshal([]byte(`{"tools":[{"t":"crop","id":"x","src":"a"}]}`), &b2)
+	if err := validateTurn(&b2, 0); err == nil {
+		t.Fatal("crop 无任何取景参数应报错")
+	}
+}

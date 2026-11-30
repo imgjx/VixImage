@@ -4,6 +4,7 @@ import (
 	"image"
 	"image/color"
 	"os"
+	"strings"
 	"sync"
 
 	"golang.org/x/image/font"
@@ -12,19 +13,43 @@ import (
 )
 
 // ---------------------------------------------------------------------------
-// 字体加载（CJK 支持）
+// 多字体系统（Multi-Font）
+//
+// 可选字体族（font 字段，大小写/中英文别名不敏感）：
+//   sans            黑体（默认）— Noto Sans CJK SC
+//   serif / song    宋体/明朝体 — Noto Serif CJK SC
+//   mono            等宽（含中文）— Noto Sans Mono CJK SC
+//   sansen          西文无衬线 — DejaVu Sans（含中文时自动回退黑体）
+//   serifen         西文衬线 — DejaVu Serif（含中文时自动回退宋体）
+//
+// 全部走 CJK 字体集合时，中英混排都安全；纯西文字体若遇中文自动回退到对应
+// CJK 字体，避免方块乱码。未知字体名一律回退 sans（字段值容错，不报错）。
 // ---------------------------------------------------------------------------
 
 var (
-	fontOnce   sync.Once
-	cjkBold    *opentype.Collection
-	cjkRegular *opentype.Collection
-	singleBold *opentype.Font
+	fontOnce sync.Once
+
+	sansReg     *opentype.Collection
+	sansBold    *opentype.Collection
+	serifReg    *opentype.Collection
+	serifBold   *opentype.Collection
+	enSansReg   *opentype.Font
+	enSansBold  *opentype.Font
+	enSerifReg  *opentype.Font
+	enSerifBold *opentype.Font
+
 	singleReg  *opentype.Font
-	monoFont   *opentype.Font
+	singleBold *opentype.Font
 )
 
-var boldFontPaths = []string{
+// TTC 子字体索引：Noto Sans CJK 的 SC=2、Mono CJK SC=7；Noto Serif CJK 的 SC=2。
+const (
+	scIndex      = 2
+	monoSCIndex  = 7
+	serifSCIndex = 2
+)
+
+var sansBoldFontPaths = []string{
 	"/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
 	"/usr/share/fonts/opentype/noto/NotoSansCJKsc-Bold.otf",
 	"/usr/share/fonts/truetype/noto/NotoSansCJKsc-Bold.otf",
@@ -33,7 +58,7 @@ var boldFontPaths = []string{
 	"/System/Library/Fonts/PingFang.ttc",
 }
 
-var regularFontPaths = []string{
+var sansRegFontPaths = []string{
 	"/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
 	"/usr/share/fonts/truetype/noto/NotoSansCJKsc-Regular.otf",
 	"/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
@@ -41,16 +66,55 @@ var regularFontPaths = []string{
 	"/System/Library/Fonts/PingFang.ttc",
 }
 
-var monoFontPaths = []string{
-	"/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
-	"/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
-	"/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+var serifBoldFontPaths = []string{
+	"/usr/share/fonts/opentype/noto/NotoSerifCJK-Bold.ttc",
+	"/usr/share/fonts/truetype/noto/NotoSerifCJKsc-Bold.otf",
+	"/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc", // 回退黑体
 }
 
-// scIndex is the TTC sub-font index for Simplified Chinese in Noto Sans CJK.
-const scIndex = 2
+var serifRegFontPaths = []string{
+	"/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc",
+	"/usr/share/fonts/truetype/noto/NotoSerifCJKsc-Regular.otf",
+	"/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", // 回退黑体
+}
 
-// loadCollection loads the first font collection (.ttc) found in paths.
+var enSansRegPaths = []string{
+	"/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+	"/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+}
+var enSansBoldPaths = []string{
+	"/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+	"/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+}
+var enSerifRegPaths = []string{
+	"/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
+	"/usr/share/fonts/opentype/urw-base35/NimbusRoman-Regular.otf",
+}
+var enSerifBoldPaths = []string{
+	"/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf",
+	"/usr/share/fonts/opentype/urw-base35/NimbusRoman-Bold.otf",
+}
+
+// normFont 把字体名归一成字体族标识。
+func normFont(name string) string {
+	key := strings.ToLower(strings.TrimSpace(name))
+	key = strings.NewReplacer("-", "", "_", "", " ", "").Replace(key)
+	switch key {
+	case "", "sans", "hei", "黑体", "无衬线", "default", "regular", "notosans", "黑":
+		return "sans"
+	case "serif", "song", "宋体", "明朝", "明体", "ming", "kai", "楷体", "楷", "衬线", "notoserif", "宋":
+		return "serif"
+	case "mono", "monospace", "等宽", "等宽体", "code", "代码", "notomono":
+		return "mono"
+	case "sansen", "dejavu", "dejavusans", "西文", "西文黑体", "arial":
+		return "sansen"
+	case "serifen", "dejavuserif", "times", "西文衬线", "georgia":
+		return "serifen"
+	}
+	return "sans" // 未知字体回退默认，不报错。
+}
+
+// loadCollection/loadSingleFont 加载第一份可用的字体文件。
 func loadCollection(paths []string) *opentype.Collection {
 	for _, p := range paths {
 		b, err := os.ReadFile(p)
@@ -64,7 +128,6 @@ func loadCollection(paths []string) *opentype.Collection {
 	return nil
 }
 
-// loadSingleFont loads the first standalone font file found in paths.
 func loadSingleFont(paths []string) *opentype.Font {
 	for _, p := range paths {
 		b, err := os.ReadFile(p)
@@ -80,53 +143,96 @@ func loadSingleFont(paths []string) *opentype.Font {
 
 func loadFonts() {
 	fontOnce.Do(func() {
-		cjkBold = loadCollection(boldFontPaths)
-		cjkRegular = loadCollection(regularFontPaths)
-		singleBold = loadSingleFont(boldFontPaths)
-		singleReg = loadSingleFont(regularFontPaths)
-		for _, p := range monoFontPaths {
-			if b, err := os.ReadFile(p); err == nil {
-				if f, err := opentype.Parse(b); err == nil {
-					monoFont = f
-					break
-				}
-			}
-		}
+		sansBold = loadCollection(sansBoldFontPaths)
+		sansReg = loadCollection(sansRegFontPaths)
+		serifBold = loadCollection(serifBoldFontPaths)
+		serifReg = loadCollection(serifRegFontPaths)
+		enSansReg = loadSingleFont(enSansRegPaths)
+		enSansBold = loadSingleFont(enSansBoldPaths)
+		enSerifReg = loadSingleFont(enSerifRegPaths)
+		enSerifBold = loadSingleFont(enSerifBoldPaths)
+		singleBold = loadSingleFont(sansBoldFontPaths)
+		singleReg = loadSingleFont(sansRegFontPaths)
 	})
 }
 
-// faceFor builds a font face at the requested size/weight.
-func faceFor(size int, weight string, mono bool) (font.Face, error) {
-	loadFonts()
-	opts := &opentype.FaceOptions{Size: float64(size), DPI: 72, Hinting: font.HintingFull}
-	if mono && monoFont != nil {
-		return opentype.NewFace(monoFont, opts)
+// faceFromCollection 按首选索引取 TTC 子字体，失败时遍历全部子字体兜底。
+func faceFromCollection(col *opentype.Collection, index int, opts *opentype.FaceOptions) (font.Face, bool) {
+	if col == nil {
+		return nil, false
 	}
-	col := cjkRegular
-	if weight == "bold" {
-		col = cjkBold
-	}
-	if col != nil {
-		f, err := col.Font(scIndex)
-		if err == nil {
-			return opentype.NewFace(f, opts)
+	if f, err := col.Font(index); err == nil {
+		if face, e := opentype.NewFace(f, opts); e == nil {
+			return face, true
 		}
-		for i := 0; i < col.NumFonts(); i++ {
-			if ff, e := col.Font(i); e == nil {
-				return opentype.NewFace(ff, opts)
+	}
+	for i := 0; i < col.NumFonts(); i++ {
+		if f, err := col.Font(i); err == nil {
+			if face, e := opentype.NewFace(f, opts); e == nil {
+				return face, true
 			}
 		}
 	}
-	// Fall back to a standalone font file.
-	single := singleReg
-	if weight == "bold" {
-		single = singleBold
+	return nil, false
+}
+
+// faceFor 按字体族/字重/斜体构建字体 face。
+// mono 布尔参数兼容旧字段：未显式指定 font 且 mono=true 时等同 "mono"。
+func faceFor(size int, weight string, mono bool, fontName string) (font.Face, error) {
+	loadFonts()
+	fam := normFont(fontName)
+	if mono && strings.TrimSpace(fontName) == "" {
+		fam = "mono"
 	}
-	if single == nil {
-		single = singleBold
+	opts := &opentype.FaceOptions{Size: float64(size), DPI: 72, Hinting: font.HintingFull}
+	bold := weight == "bold"
+
+	var col *opentype.Collection
+	var idx int
+	var single *opentype.Font
+	switch fam {
+	case "serif":
+		col, idx = serifReg, serifSCIndex
+		if bold {
+			col = serifBold
+		}
+	case "mono":
+		col, idx = sansReg, monoSCIndex
+		if bold {
+			col = sansBold
+		}
+	case "sansen":
+		single = enSansReg
+		if bold {
+			single = enSansBold
+		}
+	case "serifen":
+		single = enSerifReg
+		if bold {
+			single = enSerifBold
+		}
+	default: // sans
+		col, idx = sansReg, scIndex
+		if bold {
+			col = sansBold
+		}
 	}
+	if col != nil {
+		if face, ok := faceFromCollection(col, idx, opts); ok {
+			return face, nil
+		}
+	}
+	// 字体族缺失时的回退：西文族→CJK 对应族→任意可用单字体。
 	if single == nil {
-		single = singleReg
+		if fam == "serifen" || fam == "serif" {
+			single = loadSingleFont(serifRegFontPaths)
+		}
+		if single == nil {
+			single = singleReg
+		}
+		if single == nil {
+			single = singleBold
+		}
 	}
 	if single != nil {
 		return opentype.NewFace(single, opts)
@@ -152,6 +258,7 @@ type TextOptions struct {
 	Color       color.RGBA
 	Weight      string
 	Mono        bool
+	Font        string // 字体族：sans/serif/mono/sansen/serifen（空=sans）
 	Anchor      string // "la" (left-ascender), "ma", "ra"
 	Spacing     int
 	LineHeight  float64
@@ -182,12 +289,19 @@ func (c *Canvas) DrawText(opt TextOptions) {
 	if opt.Anchor == "" {
 		opt.Anchor = "la"
 	}
-	// The monospace font only covers ASCII; CJK characters would render as
-	// empty boxes. Fall back to the CJK face whenever the text has non-ASCII.
-	if opt.Mono && hasNonASCII(opt.Text) {
-		opt.Mono = false
+	// 纯西文字体（sansen/serifen）不含中文字形：文本含非 ASCII 时自动回退到
+	// 对应 CJK 字体族（西文衬线→宋体，其余→黑体），杜绝方块乱码。
+	fam := normFont(opt.Font)
+	if hasNonASCII(opt.Text) && (fam == "sansen" || fam == "serifen") {
+		if fam == "serifen" {
+			opt.Font = "serif"
+		} else {
+			opt.Font = "sans"
+		}
 	}
-	face, err := faceFor(opt.Size, opt.Weight, opt.Mono)
+	// mono 布尔兼容：仅当未指定 font 时作为等宽意图；指定 font 时以 font 为准。
+	mono := opt.Mono && strings.TrimSpace(opt.Font) == ""
+	face, err := faceFor(opt.Size, opt.Weight, mono, opt.Font)
 	if err != nil {
 		return
 	}

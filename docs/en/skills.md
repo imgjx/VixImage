@@ -12,6 +12,7 @@ An Agent turn's `{think, tools[]}` contains the following skills in `tools`. Eac
 | `ocr` | **PaddleOCR text recognition** (read-only) | `src`,`lang` |
 | `htmlrender` | **Render HTML to image** → asset (free) | `id`,`html`,`w`,`h` |
 | `svgrender` | **Render SVG to image** → asset (free) | `id`,`svg`,`w`,`h` |
+| `crop` | **Crop an image** → asset (free, 4 framing modes) | `id`,`src`,`ar`/`pos`/`px,py,pw,ph`/`x,y,w,h`,`gravity` |
 | `add` / `set` | Append/replace layer (supports **precision positioning**) | `layer` or `layer:[...]`,`i` |
 | `del` / `clear` | Delete layer i / clear all | `i` |
 | `layers` | List current layers | — |
@@ -73,6 +74,25 @@ The `ocr` skill uses **PaddleOCR** to recognize text in an image; the recognized
 - Zero step cost; the rendered result is fed back as a thumbnail for self-check.
 - Requires Chrome/Chromium (shares Settings → Chrome Path with `htmlrender`); reports a clear error if no browser is installed.
 
+## Image Cropping (`crop`)
+
+`crop` cuts a region out of an image into a new asset (free), useful for extracting a sub-region of a reference, converting to portrait/square, or trimming unwanted edges. Four framing modes are available:
+
+```
+{"t":"crop","id":"square","src":"ref:0","ar":"1:1","gravity":"mc"}
+```
+
+| Mode | Fields | Description |
+| --- | --- | --- |
+| Aspect ratio | `ar` + `gravity` | `ar` like `1:1`/`16:9`/`9:16` takes the largest inscribed rect; `gravity` picks the anchor (center/tl/tc/tr/ml/mc/mr/bl/bc/br, default center) |
+| Nine-grid anchor | `pos` + `w`,`h` + `ox`,`oy`,`inset` | Pins the crop box to the source anchor, with pixel nudges via `ox/oy` |
+| Percentage | `px`,`py`,`pw`,`ph` | Relative to source width/height 0~100 (or 0~1), e.g. `px:10,py:20,pw:80,ph:60` |
+| Absolute pixels | `x`,`y`,`w`,`h` | Pixel rect from top-left; omitting `w`/`h` extends to the edge |
+
+- `src` may be an asset id, `canvas`, `ref:N` (Nth input image), or an image URL.
+- Crop boxes exceeding the source are clamped to bounds; output is a lossless PNG asset, usable as an `img` layer `src`.
+- Zero step cost; the crop result is fed back as a thumbnail for framing self-check.
+
 ## Precision Positioning
 
 Layer placement is upgraded from "mental pixel math" to **semantic anchors + percentages + safe insets**, greatly improving landing accuracy and preventing offsets/overflow. Use either method (they can be combined); if neither is set, the original absolute `x/y/w/h` applies (fully backward compatible).
@@ -99,14 +119,26 @@ Layer placement is upgraded from "mental pixel math" to **semantic anchors + per
 | Layer `k` | Capabilities |
 | --- | --- |
 | `img` | `fit` cover/contain, `radius`, `circle`, `shadow`, `border`, overlay `ov`, cutout `cut`, blur, rotate, perspective `persp`(0~0.9)/`shear`(-0.5~0.5), `opacity` |
-| `text` | multiline, `anchor`, `spacing`, `italic`, `glow`, `stroke`; `s` uses `\n`, auto-wraps |
+| `text` | multiline, `anchor`, `spacing`, `italic`, `glow`, `stroke`, **font `font`**; `s` uses `\n`, auto-wraps |
 | `rect` / `circle` | translucent / circular color blocks with radius and fill |
 | `line` / `scrim` | decorative line / gradient scrim (`dir` marks the darkest side) |
 | `canvas` | arbitrary W×H (portrait/landscape/square), gradient or solid background |
 
-`src` may reference: a `gen`/`stock`/`htmlrender`/`svgrender` asset id, `ref:N` (Nth input image), a `copy` `as`, or an image URL / data URI. Combine `cut`/`blur`/`rot`/`persp`/`shear`/`circle` with `ref:N` to edit a reference image and fit it into any region.
+`src` may reference: a `gen`/`stock`/`htmlrender`/`svgrender`/`crop` asset id, `ref:N` (Nth input image), a `copy` `as`, or an image URL / data URI. Combine `cut`/`blur`/`rot`/`persp`/`shear`/`circle` with `ref:N` to edit a reference image and fit it into any region.
 
-Fonts are auto-detected: prefer `Noto Sans CJK`, compatible with `.otf` and `WenQuanYi`/`PingFang`; Chinese text falls back to a CJK font to avoid tofu boxes.
+### Multiple Fonts (text `font` field)
+
+A text layer can pick a font family via `font` (case- and alias-insensitive):
+
+| `font` | Font | Best for |
+| --- | --- | --- |
+| `sans` (default) | Noto Sans CJK (sans-serif) | Body text, bold modern headings |
+| `serif` / `song` | Noto Serif CJK (serif) | Elegant headings, literary posters |
+| `mono` | Noto Sans Mono CJK (monospace, includes CJK) | Labels, code, aligned numbers |
+| `sansen` | DejaVu Sans (Latin sans) | Pure-English subtitles |
+| `serifen` | DejaVu Serif (Latin serif) | Pure-English elegant titles |
+
+Latin-only fonts (`sansen`/`serifen`) automatically fall back to the matching CJK font when the text contains Chinese (serif→serif CJK, sans→sans CJK), preventing tofu boxes. Unknown font names fall back to `sans`. Font files are auto-detected, with a "matching family → any available CJK font" fallback chain.
 
 ## Limits
 

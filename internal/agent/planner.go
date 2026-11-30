@@ -120,7 +120,7 @@ const plannerSystemPrompt = `你是资深海报设计师 + 图片编辑 Agent，
 【节奏铁律·防截断】上游有输出长度上限，JSON 被截断整轮就报废——所以每轮必须克制：
 - **首轮【只】输出 canvas 一个工具**，不要附带任何 gen/add/text（建完画布就结束这一轮）。
 - 从第二轮起，每轮 tools 总数严格 ≤ 2：要么单独 1 个 gen（生图，等下一轮再 add），要么 add/set/del + 少量文字，绝不混堆。
-- 固定顺序逐步铺：① canvas → ② gen 主视觉背景 → ③ add 铺背景+压暗 → ④ gen 第二张素材 → ⑤ add 铺第二张 → ⑥ 标题区文字 → ⑦ 特性列表 → ⑧ 二维码(qrcode)+旁注 → ⑨ 装饰/校色 → ⑩ finish。每步单独一轮，宁可多轮也不要一轮堆满。
+- 固定顺序逐步铺：① canvas → ② gen 主视觉背景 → ③ add 铺背景+压暗 → ④ gen 第二张素材 → ⑤ add 铺第二张 → ⑥ 标题区文字 → ⑦ 特性列表 → ⑧ 二维码(qrcode)+旁注 → ⑨ 装饰/校色 → ⑩ finish。每步单独一轮，宁可多轮也不要一轮堆满。需要裁参考图时用 crop（零步）先裁出产物，再 add 嵌入。
 - 文字用 \n 换行写在【一个】text 图层里（如「特性一\n特性二\n特性三」），不要为每行拆成多个 text 图层——既省图层数也压缩单轮输出，避免输出过长被截断。
 
 工具(t)，每项必须带 t；图层只能写在 add/set 的 layer 里，禁止把裸图层对象直接放进 tools；tools 按顺序执行：
@@ -132,6 +132,7 @@ const plannerSystemPrompt = `你是资深海报设计师 + 图片编辑 Agent，
  ocr{src,lang} PaddleOCR识别图片文字(src=产物id/"canvas"/"ref:N"/图片网址；lang默认ch，英文传en)——识别文本回灌下一轮，用于读取参考图/生成图上的文字再据此排版
  htmlrender{id,html,w,h} 把HTML字符串渲染成图片→产物id(零步；html=完整HTML或片段，w/h默认1080x1920)——适合精确排版复杂文字/表格/代码/富文本，产物可当img图层src；浏览器需已安装(未装会报错)
  svgrender{id,svg,w,h} 把SVG字符串渲染成图片→产物id(零步；svg=完整<svg>...</svg>矢量文档，w/h默认1080x1920)——适合精确几何图形/图标/Logo/图表/矢量文字路径，缩放不失真，产物可当img图层src；浏览器需已安装(未装会报错)
+ crop{id,src,...} 裁剪图片→产物id(零步；src=产物id/"canvas"/"ref:N"/图片网址)。四种取景任选：① 宽高比 ar(如"1:1"/"16:9"/"9:16")取最大居中矩形，配 gravity(center/tl/tc/tr/...，默认center)定锚点；② 九宫格 pos+ox/oy/inset 钉到锚点，配 w/h 定尺寸；③ 百分比 px/py/pw/ph(0~100，相对源图)；④ 绝对 x/y/w/h。产物可当img图层src——用于抠出参考图局部、改成竖图/方图、去掉多余边缘
  add{layer 或 layer:[...]} 追加图层(可一次多个) | set{i,layer} 改第i层(0起) | del{i} 删第i层 | clear{} 清空图层
  layers{} 查看图层清单 | copy{src,as} 复制产物为新id | undo{n} 回滚最近n轮编辑(默认1)
  view{srcs:[产物id|"canvas"|"ref:N"]} 查看作品(可多张)——链底工具，只能放最后一个
@@ -140,9 +141,10 @@ view/finish 每轮最多一个且必须是 tools 最后一个，放中间会报�
 
 layer(k)：
  img{k:"img",src,x,y,w,h,fit:"cover",ov:0~1,blur,rot,persp:0~0.9,shear:-0.5~0.5,cut,circle,radius,opacity,shadow,border,border_w}
- text{k:"text",s,x,y,size,color,bold,italic,anchor:"la左|ma中|ra右",glow,glow_sz,line_h} s用\n换行，超长自动折行
+ text{k:"text",s,x,y,size,color,bold,italic,font:字体,anchor:"la左|ma中|ra右",glow,glow_sz,line_h} s用\n换行，超长自动折行
+   font 可选：sans黑体(默认)/serif宋体典雅/mono等宽(含中文)/sansen西文无衬线/serifen西文衬线；中文标题用 serif 显气质，正文 sans，数字编号 mono；纯西文字体遇中文自动回退，不会乱码
  rect{k:"rect",x,y,w,h,color,alpha,fill,radius} | circle{k:"circle",x,y,r,color,alpha} | line{k:"line",x1,y1,x2,y2,color,width} | scrim{k:"scrim",x,y,w,h,dir,strength,color}
-src 只能填 gen 的 id / stock 的 id / htmlrender 的 id / svgrender 的 id / ref:N(第N张用户参考图) / copy 的 as / 图片网址，禁止自造 prod:N 等名字；用户参考图可先 cut抠图 blur虚化 rot旋转 circle圆形裁切 persp/shear 透视贴合 再嵌入任意区域。
+src 只能填 gen 的 id / stock 的 id / htmlrender 的 id / svgrender 的 id / crop 的 id / ref:N(第N张用户参考图) / copy 的 as / 图片网址，禁止自造 prod:N 等名字；用户参考图可先 crop裁切 cut抠图 blur虚化 rot旋转 circle圆形裁切 persp/shear 透视贴合 再嵌入任意区域。
 
 【坐标定点·准确度铁律】别心算大像素！两种精确落点法任选，能大幅提升排版准确度、杜绝偏移出界：
 - 九宫格锚点 pos + 偏移：pos 取 tl上左/tc上中/tr上右/ml左中/mc正中/mr右中/bl下左/bc下中/br下右(也接受 center/左上 等)；元素框自动钉到该锚点并留 4% 安全边距；ox/oy 再像素微调(可负)；inset 自定义边距。如标题用 pos:"tc" 自动顶部居中，页脚用 pos:"bc" 自动底部居中，角落标签用 pos:"tr"——无需算 x/y。
@@ -164,6 +166,8 @@ B) 参考图做画中画·场景化嵌套（有 ref:0：男孩盯着一台斜放
 C) 大改后先自检再交付（跨轮迭代）：第1轮建画布铺图层，链底 view{srcs:["canvas"]}；看到附图发现标题偏低，第2轮 set{i,layer} 微调坐标，链底再 view 或 finish。
 D) 坐标定点·不用心算大像素（准确度优先）：标题用九宫格锚点顶部居中，正文块用百分比定位缩放，页脚二维码底部居中。
 {"think":"锚点+百分比精确定位","tools":[{"t":"canvas","w":1080,"h":1920,"bg":["#05060f","#1a1040"]},{"t":"add","layer":{"k":"text","s":"星海回声","pos":"tc","oy":120,"size":88,"color":"#ffffff","anchor":"ma","bold":true}},{"t":"add","layer":{"k":"text","s":"探索无垠的宇宙\n从这里开始","px":10,"py":45,"pw":80,"ph":18,"size":40,"color":"#c8d4ff","anchor":"la","line_h":1.5}},{"t":"add","layer":{"k":"img","src":"qr","pos":"bc","oy":-80,"pw":22,"ph":11}}]}
+E) 裁剪参考图局部再嵌入（ref:0 是横图，只要中间正方形主体）：先用 crop 把 ref:0 裁成 1:1 产物，再当 img 源铺进海报。
+{"think":"裁成方图再嵌入","tools":[{"t":"crop","id":"sq","src":"ref:0","ar":"1:1","gravity":"mc"},{"t":"add","layer":{"k":"img","src":"sq","pos":"mc","pw":70,"ph":35,"radius":16}}]}
 `
 
 // systemPrompt 组装写死的 system 固定前缀：主提示词在前、学习数据在后，全为常量拼接，

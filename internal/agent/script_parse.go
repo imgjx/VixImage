@@ -183,6 +183,43 @@ func fillTool(t *Tool, m map[string]json.RawMessage) {
 	if v, ok := g("svg", "svg_content", "svg_markup"); ok {
 		t.SVG = toStr(v)
 	}
+	// crop —— 裁剪取景：绝对 x/y + 复用 w/h；宽高比 ar；锚点 pos/ox/oy；百分比 px/py/pw/ph。
+	if v, ok := g("x", "left"); ok {
+		t.CropX = int(numToFloat(v))
+	}
+	if v, ok := g("y", "top"); ok {
+		t.CropY = int(numToFloat(v))
+	}
+	if v, ok := g("ar", "aspect", "ratio", "aspect_ratio"); ok {
+		t.AR = toStr(v)
+	}
+	if v, ok := g("gravity", "align", "focus"); ok {
+		t.Gravity = toStr(v)
+	}
+	if v, ok := g("pos", "anchor9", "grid"); ok {
+		t.CropPos = toStr(v)
+	}
+	if v, ok := g("ox", "dx", "offset_x"); ok {
+		t.CropOX = int(numToFloat(v))
+	}
+	if v, ok := g("oy", "dy", "offset_y"); ok {
+		t.CropOY = int(numToFloat(v))
+	}
+	if v, ok := g("inset", "pad", "margin"); ok {
+		t.CropInset = int(numToFloat(v))
+	}
+	if v, ok := g("px", "left_pct", "xp"); ok {
+		t.CropPX, t.HasCropPX, t.HasCropP = numToFloat(v), true, true
+	}
+	if v, ok := g("py", "top_pct", "yp"); ok {
+		t.CropPY, t.HasCropPY, t.HasCropP = numToFloat(v), true, true
+	}
+	if v, ok := g("pw", "w_pct", "wp"); ok {
+		t.CropPW, t.HasCropPW, t.HasCropP = numToFloat(v), true, true
+	}
+	if v, ok := g("ph", "h_pct", "hp"); ok {
+		t.CropPH, t.HasCropPH, t.HasCropP = numToFloat(v), true, true
+	}
 	if v, ok := g("as", "to", "new_id", "dest", "copy_to"); ok {
 		t.As = toStr(v)
 	}
@@ -305,6 +342,9 @@ func fillLayer(l *LayerSpec, m map[string]json.RawMessage) {
 	}
 	if v, ok := g("italic"); ok {
 		l.Italic = toBool(v)
+	}
+	if v, ok := g("font", "font_family", "fontfamily", "typeface", "字体"); ok {
+		l.Font = toStr(v)
 	}
 	if v, ok := g("anchor"); ok {
 		l.Anchor = toStr(v)
